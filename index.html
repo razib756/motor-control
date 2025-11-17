@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>মোটর কন্ট্রোল</title>
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" rel="stylesheet">
+  <style>
+    :root { --primary: #3498db; --success: #27ae60; --danger: #e74c3c; --warning: #f39c12; --dark: #2c3e50; --light: #ecf0f1; }
+    * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
+    body { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); min-height: 100vh; padding: 20px; color: #333; }
+    .container { max-width: 1000px; margin: 20px auto; background: white; border-radius: 20px; overflow: hidden; box-shadow: 0 15px 35px rgba(0,0,0,0.1); }
+    header { background: linear-gradient(135deg, var(--primary), #2980b9); color: white; text-align: center; padding: 20px; }
+    header h1 { font-size: 1.8rem; margin-bottom: 8px; }
+    .status-bar { display: flex; justify-content: space-between; align-items: center; padding: 15px 20px; background: var(--light); border-bottom: 1px solid #ddd; }
+    .power-btn { width: 60px; height: 32px; background: var(--danger); border-radius: 50px; position: relative; cursor: pointer; transition: 0.3s; }
+    .power-btn.on { background: var(--success); }
+    .power-btn::after { content: ''; width: 28px; height: 28px; background: white; border-radius: 50%; position: absolute; top: 2px; left: 2px; transition: 0.3s; }
+    .power-btn.on::after { left: 30px; }
+    .clock { font-size: 1.4rem; font-weight: bold; color: var(--primary); display: flex; align-items: center; gap: 8px; }
+    .relays { padding: 20px; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; }
+    .relay-card { background: #fdfdfd; border-radius: 16px; padding: 18px; border: 1px solid #e0e0e0; box-shadow: 0 4px 12px rgba(0,0,0,0.05); }
+    .load-indicator { width: 20px; height: 20px; border-radius: 50%; background: #95a5a6; }
+    .load-on { background: var(--warning); box-shadow: 0 0 15px rgba(243, 156, 18, 0.6); animation: glow 1.5s infinite alternate; }
+    @keyframes glow { from { box-shadow: 0 0 10px rgba(243, 156, 18, 0.4); } to { box-shadow: 0 0 20px rgba(243, 156, 18, 0.8); } }
+    .tab { padding: 10px; text-align: center; cursor: pointer; background: #f8f9fa; }
+    .tab.active { background: var(--primary); color: white; }
+    input, button { width: 100%; padding: 10px; margin: 5px 0; border-radius: 8px; border: 1px solid #ddd; }
+    button { background: var(--success); color: white; font-weight: bold; cursor: pointer; }
+    .timer-display { text-align: center; font-size: 1.4rem; font-weight: bold; color: var(--warning); font-family: monospace; }
+    .net-status { text-align: center; padding: 10px; font-size: 0.9rem; }
+    .online { color: #27ae60; } .offline { color: #e74c3c; }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <header><h1>মোটর কন্ট্রোল সিস্টেম</h1></header>
+  <div class="status-bar">
+    <div class="power-control">
+      <span>পাওয়ার</span>
+      <div class="power-btn" id="powerBtn"></div>
+      <span id="powerText">OFF</span>
+    </div>
+    <div class="clock"><i class="fas fa-clock"></i> <span id="clock">00:00:00</span></div>
+  </div>
+  <div class="net-status" id="netStatus">নেটওয়ার্ক: <span class="offline">অফলাইন</span></div>
+  <div class="relays" id="relaysContainer"></div>
+</div>
+
+<script>
+  // গ্লোবাল
+  let powerOn = false;
+  const relays = [
+    { id: 1, name: "মোটর ১", loadOn: false, directTimer: 0, schedule: [] },
+    { id: 2, name: "মোটর ২", loadOn: false, directTimer: 0, schedule: [] },
+    { id: 3, name: "মোটর ৩", loadOn: false, directTimer: 0, schedule: [] }
+  ];
+
+  // পাওয়ার টগল
+  document.getElementById('powerBtn').onclick = () => {
+    powerOn = !powerOn;
+    const btn = document.getElementById('powerBtn');
+    const text = document.getElementById('powerText');
+    if (powerOn) { btn.classList.add('on'); text.textContent = 'ON'; text.style.color = 'var(--success)'; }
+    else { btn.classList.remove('on'); text.textContent = 'OFF'; text.style.color = 'var(--danger)'; relays.forEach(r => { r.loadOn = false; r.directTimer = 0; }); }
+    renderRelays(); broadcast();
+  };
+
+  // ঘড়ি
+  setInterval(() => {
+    const time = new Date().toLocaleTimeString('bn-BD', { hour12: false });
+    document.getElementById('clock').textContent = time;
+  }, 1000);
+
+  // রিলে রেন্ডার
+  function renderRelays() {
+    const container = document.getElementById('relaysContainer');
+    container.innerHTML = '';
+    relays.forEach(relay => {
+      const card = document.createElement('div');
+      card.className = 'relay-card';
+      card.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <div style="font-weight:600;"><i class="fas fa-plug"></i> ${relay.name}</div>
+          <div class="load-indicator" id="load${relay.id}"></div>
+        </div>
+        <div style="display:flex;gap:5px;">
+          <div class="tab active" onclick="switchTab(this,${relay.id})" data-type="direct">সরাসরি</div>
+          <div class="tab" onclick="switchTab(this,${relay.id})" data-type="schedule">শিডিউল</div>
+        </div>
+        <div id="direct${relay.id}" class="timer-content" style="display:block;">
+          <input type="number" min="1" placeholder="মিনিট" id="min${relay.id}">
+          <button onclick="startDirect(${relay.id})">চালু করুন</button>
+          <div class="timer-display" id="display${relay.id}">00:00</div>
+        </div>
+        <div id="schedule${relay.id}" class="timer-content" style="display:none;">
+          <input type="time" id="on${relay.id}"><input type="time" id="off${relay.id}">
+          <button onclick="addSchedule(${relay.id})">শিডিউল যোগ</button>
+          <div id="list${relay.id}"></div>
+        </div>
+      `;
+      container.appendChild(card);
+      updateLoad(relay.id); updateScheduleList(relay.id);
+    });
+  }
+
+  window.switchTab = (el, id) => {
+    el.parentElement.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    el.classList.add('active');
+    document.getElementById(`direct${id}`).style.display = el.dataset.type === 'direct' ? 'block' : 'none';
+    document.getElementById(`schedule${id}`).style.display = el.dataset.type === 'schedule' ? 'block' : 'none';
+  };
+
+  window.startDirect = id => {
+    if (!powerOn) return alert("পাওয়ার চালু করুন!");
+    const mins = parseInt(document.getElementById(`min${id}`).value);
+    if (!mins) return alert("মিনিট দিন");
+    relays.find(r => r.id === id).directTimer = mins * 60;
+    relays.find(r => r.id === id).loadOn = true;
+    updateLoad(id); broadcast();
+  };
+
+  window.addSchedule = id => {
+    const on = document.getElementById(`on${id}`).value;
+    const off = document.getElementById(`off${id}`).value;
+    if (!on || !off || on >= off) return alert("সঠিক সময় দিন");
+    relays.find(r => r.id === id).schedule.push({ on, off });
+    updateScheduleList(id); broadcast();
+  };
+
+  function updateLoad(id) {
+    const relay = relays.find(r => r.id === id);
+    const el = document.getElementById(`load${id}`);
+    if (relay.loadOn && powerOn) el.classList.add('load-on');
+    else el.classList.remove('load-on');
+  }
+
+  function updateScheduleList(id) {
+    const list = document.getElementById(`list${id}`);
+    list.innerHTML = '';
+    relays.find(r => r.id === id).schedule.forEach((s, i) => {
+      const div = document.createElement('div');
+      div.style = 'background:#f0f0f0;padding:5px;margin:3px 0;border-radius:5px;font-size:0.8rem;display:flex;justify-content:space-between;';
+      div.innerHTML = `<span>${s.on} → ${s.off}</span><i class="fas fa-trash" style="cursor:pointer;color:red;" onclick="removeSchedule(${id},${i})"></i>`;
+      list.appendChild(div);
+    });
+  }
+
+  window.removeSchedule = (id, i) => {
+    relays.find(r => r.id === id).schedule.splice(i, 1);
+    updateScheduleList(id); broadcast();
+  };
+
+  // টাইমার লুপ
+  setInterval(() => {
+    if (!powerOn) return;
+    const timeStr = new Date().toTimeString().slice(0, 5);
+    relays.forEach(relay => {
+      let shouldOn = false;
+      if (relay.directTimer > 0) {
+        relay.directTimer--;
+        const m = String(Math.floor(relay.directTimer / 60)).padStart(2, '0');
+        const s = String(relay.directTimer % 60).padStart(2, '0');
+        const display = document.getElementById(`display${relay.id}`);
+        if (display) display.textContent = `${m}:${s}`;
+        shouldOn = true;
+        if (relay.directTimer <= 0) shouldOn = false;
+      }
+      const scheduledOn = relay.schedule.some(s => s.on <= timeStr && timeStr < s.off);
+      if (scheduledOn) shouldOn = true;
+      if (relay.loadOn !== shouldOn) {
+        relay.loadOn = shouldOn;
+        updateLoad(relay.id); broadcast();
+      }
+    });
+  }, 1000);
+
+  // ==== অটো ওয়েব সার্ভার (ইন্টারনেটে) ====
+  let server, wsClients = new Set();
+  async function startServer() {
+    if (!navigator.getBattery) return; // শুধু আধুনিক ব্রাউজার
+    try {
+      const { createServer } = await import('https://cdn.jsdelivr.net/npm/http-server-pwa@1.0.1/server.js');
+      server = createServer({ root: '.', port: 0 });
+      const port = await server.start();
+      updateNetStatus(true, port);
+      setupWebSocket(port);
+      setupHttpApi(port);
+    } catch (e) { updateNetStatus(false); }
+  }
+
+  function updateNetStatus(online, port) {
+    const el = document.getElementById('netStatus');
+    if (online && port) {
+      el.innerHTML = `নেটওয়ার্ক: <span class="online">অনলাইন (পোর্ট: ${port})</span><br>
+        <small>URL: <code>http://<your-ip>:${port}</code> → অন্য ফোন থেকে চালু করুন</small>`;
+    } else {
+      el.innerHTML = `নেটওয়ার্ক: <span class="offline">অফলাইন (লোকালে চলছে)</span>`;
+    }
+  }
+
+  function setupHttpApi(port) {
+    server.app.get('/status', (req, res) => res.send(JSON.stringify({ powerOn, relays })));
+    server.app.get('/motor/:id/:action', (req, res) => {
+      if (!powerOn) return res.send({ error: "Power off" });
+      const id = parseInt(req.params.id);
+      const action = req.params.action;
+      const relay = relays.find(r => r.id === id);
+      if (relay && (action === 'on' || action === 'off')) {
+        relay.loadOn = action === 'on';
+        relay.directTimer = 0;
+        updateLoad(id); broadcast();
+        res.send({ success: true, loadOn: relay.loadOn });
+      } else res.send({ error: "Invalid" });
+    });
+  }
+
+  function setupWebSocket(port) {
+    const ws = new WebSocket(`ws://localhost:${port}/ws`);
+    ws.onopen = () => wsClients.add(ws);
+    ws.onclose = () => wsClients.delete(ws);
+    ws.onmessage = e => {
+      try {
+        const data = JSON.parse(e.data);
+        if (data.type === 'state') {
+          powerOn = data.powerOn;
+          relays.forEach((r, i) => {
+            const remote = data.relays[i];
+            if (remote) { r.loadOn = remote.loadOn; r.directTimer = remote.directTimer; r.schedule = remote.schedule; }
+          });
+          renderRelays();
+        }
+      } catch {}
+    };
+  }
+
+  function broadcast() {
+    wsClients.forEach(ws => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'state', powerOn, relays: relays.map(r => ({ id: r.id, loadOn: r.loadOn, directTimer: r.directTimer, schedule: r.schedule })) }));
+      }
+    });
+  }
+
+  // ইন্টারনেট থাকলে অটো সার্ভার চালু
+  if (navigator.onLine) startServer();
+  window.addEventListener('online', startServer);
+  window.addEventListener('offline', () => updateNetStatus(false));
+
+  // প্রথম রেন্ডার
+  renderRelays();
+</script>
+
+</body>
+</html>
